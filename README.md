@@ -48,12 +48,16 @@ training data):
 output heads (upet's `non_conservative=True`), which upet describes as
 typically two to three times faster. They are not derivatives of the energy,
 so they need care in molecular dynamics. The spec rejects `"direct"` for a
-checkpoint without both heads.
+checkpoint without both heads (PET-OMol has a direct force head but no
+direct stress head). With local weights it cannot check: upet then raises
+when the checkpoint lacks a head, with a message naming "model None vNone".
 
 PET-OMol reads the structure's total charge and spin multiplicity
 (`StructureData.charge`, `.spin_multiplicity`; a neutral singlet when they
 are not given). The other models do not read them, and atomforge rejects a
-charged structure for them.
+charged structure for them. Local weights declare neither, whatever the
+checkpoint: a local PET-OMol checkpoint runs as a neutral singlet, and a
+charged structure is rejected.
 
 ## Weights and the cache
 
@@ -101,8 +105,9 @@ uv run pytest --atomforge-environment                  # + worker environments r
 uv run pytest --atomforge-runtime                      # + runs the models
 ```
 
-The contracts run `pet-mad-xs-1.6.0` (21 MB). `test_values.py` runs the 10
-checkpoints of at most 60 MB by default (about 210 MB), each in a worker of
+The contracts run `pet-mad-xs-1.6.0` (21 MB). By default `test_values.py`
+runs the checkpoints of at most 60 MB, the default spec's `pet-mad-s-1.6.0`
+and `pet-omol-s-1.0.0` (12 checkpoints, about 435 MB), each in a worker of
 its own.
 
 To run every checkpoint (about 15 GB of downloads; the XL models need at
@@ -119,6 +124,17 @@ it has loaded, at each precision, so all 30 in one session need far more
 memory than a workstation has. The direct contracts stay on
 `pet-mad-xs-1.6.0`, since not every checkpoint has direct heads.
 
+Known results of the per-checkpoint contract runs:
+
+- PET-MOLS-S and PET-SPICE fail `test_matches_reference` (and, for PET-MOLS-S
+  1.0.0 and PET-SPICE-L, `test_per_atom_energies_sum_to_energy`) on the
+  molecule, by 1e-5 to 9e-5 eV/atom against a tolerance of 1e-5. These models
+  predict total energies of about -469 eV/atom, and the contracts run at f32,
+  whose resolution there is about 5e-5 eV/atom (see "Absolute energies at
+  f32" below).
+- The references of the two XL checkpoints were recorded but have not been
+  checked by a second run.
+
 ## Model notes
 
 - **Package.** [upet](https://pypi.org/project/upet/) 0.3.1 (BSD-3-Clause),
@@ -133,7 +149,11 @@ memory than a workstation has. The direct contracts stay on
   `c6c1b881df213680ea946953510f6d4ae5ea43c7` (the head on 2026-12-03, last
   changed 2026-11-15) and each file's LFS sha256. The 30 checkpoints are every
   file in `models/` at that commit, and the models `upet.list_upet()` lists
-  (checked by `test_values.py`). No account or token is needed.
+  (checked by `test_values.py`). `upet_values.py` builds each reference
+  calculator by name, as a user of upet would, and records the hash of the
+  file upet loads; `test_values.py` checks it against the pin. (The two XL
+  records were kept from the first recording, made from the pinned files, to
+  avoid loading the XL models again.) No account or token is needed.
   `pet-oam-xl-1.0.0` is Matbench Discovery's `pet-oam-xl-1.0.0` (sha256
   `c3a67cd0…`), evaluated there with upet 0.1.0; upet 0.1.0 and 0.3.1 agree to
   float32 precision on it (screening spike, atomfg workspace).
@@ -145,7 +165,9 @@ memory than a workstation has. The direct contracts stay on
   sAlex and MPtrj; PET-OMAD (legacy) on OMat24 then MAD-1.0 (PBEsol);
   PET-OMATPES on OMat24 then MatPES (r2SCAN); PET-OMol on OMol25 (ωB97M-V);
   PET-MOLS on a CSD subsample (PBE0+MBD); PET-SPICE on SPICE (ωB97M-D3).
-- **Elements.** The atomic types of each loaded checkpoint, declared per
+- **Elements.** The atomic types of each loaded checkpoint (recorded with
+  the output names and requested inputs in `upet_values.json`, which
+  `test_spec.py` checks the table in `definitions.py` against), declared per
   variant: H to No (102) for most; H to Pu without Po, At, Rn, Fr, Ra for the
   0.1.x L models; H to Rn without At for PET-MAD 1.0.2/1.1.0 and PET-MOLS;
   H to Bi for PET-OMol; H, C, N, O, F, P, S, Cl, Br, I for PET-SPICE. No
@@ -204,7 +226,10 @@ memory than a workstation has. The direct contracts stay on
   model (it holds the architecture and the parameters), so `weights` replaces
   `model`, `size` and `version`, which are `None` with local weights. upet
   reads the model name from a file named like its own checkpoints, for the
-  model's metadata only.
+  model's metadata only. Nothing is declared about a local checkpoint: no
+  element limit, and neither charge nor spin is read (a local PET-OMol
+  checkpoint cannot take a charge), and `force_mode="direct"` is not checked
+  until upet loads it.
 - **Files outside the environment.** The plugin's cache (above); with
   `latest`, the Hugging Face cache (`~/.cache/huggingface/hub`). warp writes a
   kernel cache (`~/Library/Caches/warp` on macOS, `~/.cache/warp` on Linux).

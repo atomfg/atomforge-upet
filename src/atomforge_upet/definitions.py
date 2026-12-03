@@ -18,19 +18,21 @@ HF_REPO = "lab-cosmo/upet"
 REVISION = "c6c1b881df213680ea946953510f6d4ae5ea43c7"
 
 
-def checkpoint_url(filename: str) -> str:
-    return f"https://huggingface.co/{HF_REPO}/resolve/{REVISION}/models/{filename}"
+def checkpoint_url(filename: str, revision: str = REVISION) -> str:
+    return f"https://huggingface.co/{HF_REPO}/resolve/{revision}/models/{filename}"
 
 
 @dataclass(frozen=True)
 class Checkpoint:
     """A checkpoint in upet's Hugging Face repository, ``models/<filename>``.
     ``sha256`` is the file's LFS hash at REVISION, checked against the
-    downloaded file; ``size`` is in bytes. ``parameters``, ``direct_heads``
-    (outputs non_conservative_force and non_conservative_stress), ``elements``
-    (the checkpoint's atomic types) and ``reads_charge_and_spin`` (requested
-    inputs charge and spin_multiplicity) are from the loaded checkpoints'
-    metatomic capabilities, recorded when the plugin was written."""
+    downloaded file; ``size`` is in bytes. ``parameters``,
+    ``direct_force_head`` and ``direct_stress_head`` (outputs
+    non_conservative_force and non_conservative_stress), ``elements`` (the
+    checkpoint's atomic types) and ``reads_charge_and_spin`` (requested inputs
+    charge and spin_multiplicity) are from the loaded checkpoints' metatomic
+    capabilities; tests/upet_values.py records them and test_spec.py checks
+    the table against that record."""
 
     model: str
     size_name: str
@@ -38,13 +40,19 @@ class Checkpoint:
     sha256: str
     size: int
     parameters: int
-    direct_heads: bool
+    direct_force_head: bool
+    direct_stress_head: bool
     elements: frozenset[str]
     reads_charge_and_spin: bool = False
 
     @property
     def filename(self) -> str:
         return f"{self.model}-{self.size_name}-v{self.version}.ckpt"
+
+    @property
+    def direct_heads(self) -> bool:
+        """Both direct heads, which force_mode="direct" needs."""
+        return self.direct_force_head and self.direct_stress_head
 
 
 def _checkpoint(model, size_name, version, sha256, **facts) -> Checkpoint:
@@ -72,7 +80,8 @@ _CHECKPOINTS = (
         "50a16b14bbb67add3e8bc1c37edb94c1f4b6334b01c027998ff256c14fc14a3b",
         size=19742531,
         parameters=4520730,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -82,7 +91,8 @@ _CHECKPOINTS = (
         "d38a16b115f6f1f5a8e9d0f0aeed22272eea7f26b3773d46b052c970f58853a8",
         size=21309163,
         parameters=4913946,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -92,7 +102,8 @@ _CHECKPOINTS = (
         "c7173d5990fce821ffbe75be30771d352a8af2e1a880257cd737877c10d72f30",
         size=13850042,
         parameters=2921476,
-        direct_heads=False,
+        direct_force_head=False,
+        direct_stress_head=False,
         elements=_MAD1,
     ),
     _checkpoint(
@@ -102,7 +113,8 @@ _CHECKPOINTS = (
         "8d5e1588c70f7a4998940e7b535ab84aeb42c0f2253c889d4af23a1a8c6fd553",
         size=13105110,
         parameters=3257396,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_MAD1,
     ),
     _checkpoint(
@@ -112,7 +124,8 @@ _CHECKPOINTS = (
         "9f55849d1e757ceefdd2d7ebd2374b543d7fdb8972d0b96fb9bc890eff3b6029",
         size=110353539,
         parameters=25989658,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -122,7 +135,8 @@ _CHECKPOINTS = (
         "3f52e97c459b2a28a94fc49b8a2f9a92551231a0ea4f5b5db2396f12d8ffa1e9",
         size=113487103,
         parameters=26776090,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -132,7 +146,8 @@ _CHECKPOINTS = (
         "044418af7fcaf7dc6e65f5587d2afede2835f13e680dd296b399220ff786f8e4",
         size=453897678,
         parameters=109907738,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -142,7 +157,8 @@ _CHECKPOINTS = (
         "c63229268d42575111ad00a83b26d3a25066660366c1d5bf077bc639debb16b8",
         size=18018362,
         parameters=4487962,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -152,7 +168,8 @@ _CHECKPOINTS = (
         "64235c15f9351577db36068a833c36ba2bc0682f77121345926668c58c582299",
         size=18017273,
         parameters=4487962,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -162,7 +179,8 @@ _CHECKPOINTS = (
         "c215dd88d0c8cca65ddf40ce400f887209a10201b226d077a84c11bf32415e88",
         size=103775363,
         parameters=25924122,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -172,7 +190,8 @@ _CHECKPOINTS = (
         "7fc9c9158a6d39c4b272f6c4c45c6313eb902aefdef8014113884e434d14a589",
         size=103774114,
         parameters=25924122,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -182,7 +201,8 @@ _CHECKPOINTS = (
         "34efb33adbfec5503d40994bd687b0861452391fc3c05f665116990158167461",
         size=434620491,
         parameters=108629786,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -192,7 +212,8 @@ _CHECKPOINTS = (
         "78363306076ddfc0dfad69f2905cfd7536fc7bcf337b255a72ab988533209b1a",
         size=434618843,
         parameters=108629786,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -202,7 +223,8 @@ _CHECKPOINTS = (
         "7a8137a327763565f127c656c64304d0e7b65f68f2c57b050b94e060012b50b2",
         size=771693355,
         parameters=192896538,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_OMAT_L,
     ),
     _checkpoint(
@@ -212,7 +234,8 @@ _CHECKPOINTS = (
         "25a94a5c0d782208691633328810162c88636fad2670a7b47b5c65a695d74da5",
         size=1021856163,
         parameters=255433754,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -222,7 +245,8 @@ _CHECKPOINTS = (
         "57d26df422a19affc21921d8c41d547590c8402729b3756ede0074224b18412f",
         size=1021854222,
         parameters=255433754,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -232,7 +256,8 @@ _CHECKPOINTS = (
         "61139743a01c89b6943c5412a2de2dfe3ec0065b2a300f223395844731e5387f",
         size=2920690613,
         parameters=730128666,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -242,7 +267,8 @@ _CHECKPOINTS = (
         "d0323ca9e4ad3feee8710017b81d50ea3c454f5a59031e39a374d32607658c86",
         size=771693215,
         parameters=192896538,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_OMAT_L,
     ),
     _checkpoint(
@@ -252,7 +278,8 @@ _CHECKPOINTS = (
         "c3a67cd019969dfd4dcabe9574682fe035f861d3f1c10190989b36c983699409",
         size=2920687712,
         parameters=730128666,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -262,7 +289,8 @@ _CHECKPOINTS = (
         "ccda6bbaab466946f1004ff0fa4d33dd1f7edd636a2626cfa87763ff62a61612",
         size=18008378,
         parameters=4487962,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -272,7 +300,8 @@ _CHECKPOINTS = (
         "039c641f77ea89832e86c0a5ee5684419c0a5f767bd2042b68cc219b3c1bc0f8",
         size=103763587,
         parameters=25924122,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_Z1_TO_102,
     ),
     _checkpoint(
@@ -282,7 +311,8 @@ _CHECKPOINTS = (
         "89c446707f532c2715995993a4de7251aeb0cc91733a9420a9b798e7685d7010",
         size=771691947,
         parameters=192896538,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_OMAT_L,
     ),
     _checkpoint(
@@ -292,7 +322,8 @@ _CHECKPOINTS = (
         "879b1045391d88869522605a8b8b3cedeed74668e7062fdd7487548ab7b08004",
         size=771692879,
         parameters=192896538,
-        direct_heads=True,
+        direct_force_head=True,
+        direct_stress_head=True,
         elements=_OMAT_L,
     ),
     _checkpoint(
@@ -302,7 +333,8 @@ _CHECKPOINTS = (
         "9a78baeb288751490bb351371fc4df41505b7165b6f74ef2d61125d28fe3d298",
         size=114495843,
         parameters=28606216,
-        direct_heads=False,
+        direct_force_head=True,
+        direct_stress_head=False,
         elements=_OMOL,
         reads_charge_and_spin=True,
     ),
@@ -313,7 +345,8 @@ _CHECKPOINTS = (
         "f8c3c3382c70b1e51977d28286fab90b6279e6c0c1a2722abb24a7efb12d210b",
         size=305319363,
         parameters=76302856,
-        direct_heads=False,
+        direct_force_head=True,
+        direct_stress_head=False,
         elements=_OMOL,
         reads_charge_and_spin=True,
     ),
@@ -324,7 +357,8 @@ _CHECKPOINTS = (
         "aba2ca84306e9c51abe9172df05fb950507391c5412716c9a81883c320500093",
         size=1031149827,
         parameters=257761288,
-        direct_heads=False,
+        direct_force_head=True,
+        direct_stress_head=False,
         elements=_OMOL,
         reads_charge_and_spin=True,
     ),
@@ -335,7 +369,8 @@ _CHECKPOINTS = (
         "3cb54c34398da4150aae6fe0731a4b8896b814d2f451f0568848d6e419e0b0ac",
         size=13833459,
         parameters=2921476,
-        direct_heads=False,
+        direct_force_head=False,
+        direct_stress_head=False,
         elements=_MAD1,
     ),
     _checkpoint(
@@ -345,7 +380,8 @@ _CHECKPOINTS = (
         "cf359876ff37fc849f7f94a8780dda5edd0d537cb93cff82a07d475b8770777d",
         size=13833459,
         parameters=2921476,
-        direct_heads=False,
+        direct_force_head=False,
+        direct_stress_head=False,
         elements=_MAD1,
     ),
     _checkpoint(
@@ -355,7 +391,8 @@ _CHECKPOINTS = (
         "be8cb3a6df9a77bb3848d126add814e6e5f2eeadef10888a29d9989a0b9ed231",
         size=55978124,
         parameters=13980290,
-        direct_heads=False,
+        direct_force_head=False,
+        direct_stress_head=False,
         elements=_SPICE,
     ),
     _checkpoint(
@@ -365,7 +402,8 @@ _CHECKPOINTS = (
         "1cd3c143129dbb8cf43bc6a587084d2cc0e49f2c8ecfd4c2c6c1b99f719eb6f0",
         size=755796557,
         parameters=188926978,
-        direct_heads=False,
+        direct_force_head=False,
+        direct_stress_head=False,
         elements=_SPICE,
     ),
 )
@@ -516,19 +554,26 @@ UPETMetadata = ModelMetadata(
 
 def upet_variant_info(spec) -> VariantInfo:
     """Declared facts about each variant. Local weights (no model) are the
-    user's own checkpoint, about which nothing is known in advance."""
+    user's own checkpoint, about which nothing is known in advance, so they
+    declare no elements and read neither charge nor spin. The tested profile
+    loads the pinned file; the latest profile the file of the same name at the
+    repository's head, unverified, as upet itself downloads it."""
     if spec.model is None:
         return VariantInfo(description="A local metatrain checkpoint.")
     checkpoint = checkpoint_for(spec)
     description, training_data, level_of_theory = _FAMILIES[_family(checkpoint)]
+    if spec.environment_profile == "latest":
+        source = (
+            f"{checkpoint_url(checkpoint.filename, 'main')} (newest file, "
+            "unpinned; downloaded with huggingface_hub, as upet does)"
+        )
+    else:
+        source = f"{checkpoint_url(checkpoint.filename)} (sha256 {checkpoint.sha256})"
     return VariantInfo(
         description=description,
         training_data=training_data,
         level_of_theory=level_of_theory,
-        checkpoint=(
-            f"https://huggingface.co/{HF_REPO}/blob/{REVISION}/models/"
-            f"{checkpoint.filename} (sha256 {checkpoint.sha256})"
-        ),
+        checkpoint=source,
         parameters=checkpoint.parameters,
         elements=checkpoint.elements,
         # PET-OMol requests the total charge and spin multiplicity as inputs.

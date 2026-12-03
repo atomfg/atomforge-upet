@@ -1,12 +1,23 @@
 """Reference values from upet's own ASE calculator, computed outside atomforge.
 
-For every checkpoint in definitions.CHECKPOINTS, loads the pinned file (from
-the plugin's cache, downloading it if needed; about 15 GB in all) with
-``upet.ase.UPETCalculator(checkpoint_path=..., dtype=torch.float64)`` and
-records energy, forces and stress on fixed structures, in both force modes
-where the checkpoint has direct heads. Also records, per checkpoint, a central
-finite-difference check of one force component and the energy change under a
-rigid rotation, for the model notes, and upet's own list of models.
+For every checkpoint in definitions.CHECKPOINTS, builds upet's calculator by
+name, ``upet.ase.UPETCalculator(model="<model>-<size>", version=...,
+dtype=torch.float64)``, which downloads the checkpoint from the head of upet's
+Hugging Face repository as upet does (about 15 GB in all). It records:
+
+- the sha256 of the file upet loaded, which test_values.py compares with the
+  plugin's pin;
+- the loaded model's metatomic capabilities (atomic types, output names,
+  requested inputs), which test_spec.py compares with definitions.py;
+- energy, per-atom energies, forces and stress on fixed structures, in both
+  force modes where the checkpoint has both direct heads;
+- for the checkpoints that read charge and spin (PET-OMol), the same on
+  charged and open-shell molecules, with charge and spin multiplicity set in
+  atoms.info as metatomic reads them, and the energy of the same geometry as
+  a neutral singlet;
+- a central finite-difference check of one force component and the energy
+  change under a rigid rotation, for the model notes; and upet's own list of
+  models.
 
 Run it in a scratch environment with the tested pins, from the plugin root:
 
@@ -14,10 +25,12 @@ Run it in a scratch environment with the tested pins, from the plugin root:
         --with upet==0.3.1 --with metatrain==2026.4.1 \
         --with metatomic-torch==0.1.19 --with metatomic-ase==0.1.4 \
         --with torch==2.14.1 --with numpy==2.5.4 --with ase==3.30.0 \
-        --with filelock --with-editable . \
-        python tests/upet_values.py tests/upet_values.json
+        --with-editable . \
+        python tests/upet_values.py tests/upet_values.json [--keep NAME ...]
 
-Writes the JSON file rather than printing: the libraries print banners.
+--keep NAME (a variant name, e.g. pet-oam-xl-1.0.0) keeps that checkpoint's
+record from the existing file instead of loading it. Writes the JSON file
+rather than printing: the libraries print banners.
 """
 
 import gc
@@ -25,13 +38,14 @@ import importlib.metadata
 import json
 import sys
 import warnings
+from pathlib import Path
 
 import numpy as np
 from ase import Atoms
 from ase.build import bulk, molecule
 
-from atomforge_upet.cache import fetch_checkpoint, file_sha256
-from atomforge_upet.definitions import CHECKPOINTS, REVISION, checkpoint_url
+from atomforge_upet.cache import file_sha256
+from atomforge_upet.definitions import CHECKPOINTS, REVISION
 
 
 def structures() -> dict[str, Atoms]:
@@ -54,17 +68,43 @@ def structures() -> dict[str, Atoms]:
     return out
 
 
+def charged_structures() -> dict[str, Atoms]:
+    """Molecules for the variants that read charge and spin, with
+    ``info["charge"]`` and ``info["spin_multiplicity"]`` as metatomic reads
+    them."""
+    out = {}
+    ammonium = molecule("CH4")
+    ammonium.numbers[ammonium.numbers == 6] = 7
+    ammonium.info.update(charge=1, spin_multiplicity=1)
+    out["ammonium-cation"] = ammonium
+    hydroxide = molecule("OH")
+    hydroxide.info.update(charge=-1, spin_multiplicity=1)
+    out["hydroxide-anion"] = hydroxide
+    methyl = molecule("CH3")
+    methyl.info.update(charge=0, spin_multiplicity=2)
+    out["methyl-radical-doublet"] = methyl
+    for atoms in out.values():
+        atoms.pbc = False
+    return out
+
+
 def ase_structure(atoms: Atoms) -> dict:
-    return {
+    out = {
         "numbers": atoms.numbers.tolist(),
         "positions": atoms.positions.tolist(),
         "cell": np.asarray(atoms.cell).tolist(),
         "pbc": atoms.pbc.tolist(),
     }
+    for key in ("charge", "spin_multiplicity"):
+        if key in atoms.info:
+            out[key] = atoms.info[key]
+    return out
 
 
 def evaluate(calc, atoms: Atoms) -> dict:
     atoms = atoms.copy()
+    # ASE's result cache does not notice a change of atoms.info.
+    calc.reset()
     atoms.calc = calc
     entry = {
         "energy": float(atoms.get_potential_energy()),
@@ -72,7 +112,27 @@ def evaluate(calc, atoms: Atoms) -> dict:
     }
     if atoms.pbc.all():
         entry["stress"] = atoms.get_stress().tolist()  # ASE Voigt order
+    entry["energies"] = atoms.get_potential_energies().tolist()
     return entry
+
+
+def neutral_singlet_energy(calc, atoms: Atoms) -> float:
+    atoms = atoms.copy()
+    atoms.info.pop("charge", None)
+    atoms.info.pop("spin_multiplicity", None)
+    calc.reset()
+    atoms.calc = calc
+    return float(atoms.get_potential_energy())
+
+
+def capabilities(calc) -> dict:
+    model = calc.calculator._model  # metatomic's AtomisticModel
+    caps = model.capabilities()
+    return {
+        "atomic_types": [int(t) for t in caps.atomic_types],
+        "outputs": sorted(caps.outputs),
+        "requested_inputs": sorted(model.requested_inputs(use_new_names=True)),
+    }
 
 
 def finite_difference(calc, atoms: Atoms, index: int = 1, axis: int = 0) -> dict:
@@ -100,12 +160,18 @@ def rotation_change(calc, atoms: Atoms) -> float:
     return abs(rotated.get_potential_energy() - energy) / len(atoms)
 
 
-def main(out_path: str) -> None:
+def main(out_path: str, keep: list[str]) -> None:
     import torch
     from upet import list_upet
+    from upet._models import _resolve_and_download_checkpoint
     from upet.ase import UPETCalculator
 
+    previous = {}
+    if keep:
+        with open(out_path) as handle:
+            previous = json.load(handle)["models"]
     structs = structures()
+    charged = charged_structures()
     out = {
         "versions": {
             name: importlib.metadata.version(name)
@@ -113,33 +179,43 @@ def main(out_path: str) -> None:
         },
         "revision": REVISION,
         "upet_models": list_upet(print_summary=False),
-        "structures": {name: ase_structure(a) for name, a in structs.items()},
+        "structures": {
+            name: ase_structure(a) for name, a in {**structs, **charged}.items()
+        },
         "models": {},
     }
-    for (model, size, version), checkpoint in CHECKPOINTS.items():
+    for model, size, version in CHECKPOINTS:
         name = f"{model}-{size}-{version}"
-        path = fetch_checkpoint(
-            checkpoint_url(checkpoint.filename),
-            checkpoint.sha256,
-            checkpoint.filename,
-        )
-        record = {"sha256": file_sha256(path)}
-        usable = {
-            key: atoms
-            for key, atoms in structs.items()
-            if set(atoms.get_chemical_symbols()) <= checkpoint.elements
-        }
-        modes = ["conservative"] + (["direct"] if checkpoint.direct_heads else [])
+        if name in keep:
+            out["models"][name] = previous[name]
+            continue
+        # The file upet loads for this name (the function its calculator
+        # calls; cached by huggingface_hub, so the calculator reuses it).
+        _, _, path = _resolve_and_download_checkpoint(model, size, version)
+        record = {"sha256": file_sha256(Path(path))}
+        modes = ["conservative", "direct"]
         for mode in modes:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                calc = UPETCalculator(
-                    checkpoint_path=str(path),
-                    dtype=torch.float64,
-                    device="cpu",
-                    non_conservative=mode == "direct",
-                    uncertainty_threshold=None,
-                )
+                try:
+                    calc = UPETCalculator(
+                        model=f"{model}-{size}",
+                        version=version,
+                        dtype=torch.float64,
+                        device="cpu",
+                        non_conservative=mode == "direct",
+                        uncertainty_threshold=None,
+                    )
+                except NotImplementedError:  # no direct force or stress head
+                    continue
+                if mode == "conservative":
+                    record["capabilities"] = capabilities(calc)
+                types = set(record["capabilities"]["atomic_types"])
+                usable = {
+                    key: atoms
+                    for key, atoms in structs.items()
+                    if set(atoms.numbers) <= types
+                }
                 record[mode] = {k: evaluate(calc, a) for k, a in usable.items()}
                 if mode == "conservative":
                     record["finite_difference"] = finite_difference(
@@ -148,6 +224,17 @@ def main(out_path: str) -> None:
                     record["rotation_energy_change_per_atom"] = {
                         k: rotation_change(calc, a) for k, a in usable.items()
                     }
+                    requested = set(record["capabilities"]["requested_inputs"])
+                    if {"charge", "spin_multiplicity"} <= requested:
+                        record["charged"] = {
+                            k: {
+                                **evaluate(calc, a),
+                                "neutral_singlet_energy": neutral_singlet_energy(
+                                    calc, a
+                                ),
+                            }
+                            for k, a in charged.items()
+                        }
             del calc
             gc.collect()
         out["models"][name] = record
@@ -157,4 +244,6 @@ def main(out_path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    args = sys.argv[1:]
+    keep = args[args.index("--keep") + 1 :] if "--keep" in args else []
+    main(args[0], keep)

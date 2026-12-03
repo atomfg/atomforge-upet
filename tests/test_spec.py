@@ -1,6 +1,10 @@
 """Host-side tests of the spec and the definitions."""
 
+import json
+from pathlib import Path
+
 import pytest
+from atomforge_core.elements import SYMBOLS
 from atomforge_core.model.weights import LocalWeights
 from pydantic import ValidationError
 
@@ -76,13 +80,40 @@ def test_missing_checkpoint_is_rejected():
         UPET(model="pet-oam", size="s")
 
 
-def test_direct_forces_need_direct_heads():
+def test_direct_forces_need_both_direct_heads():
     UPET(model="pet-mad", size="s", version="1.1.0", force_mode="direct")
     for key, checkpoint in CHECKPOINTS.items():
         if not checkpoint.direct_heads:
             model, size, version = key
-            with pytest.raises(ValidationError, match="no direct force"):
+            with pytest.raises(ValidationError, match="has no direct"):
                 UPET(model=model, size=size, version=version, force_mode="direct")
+
+
+def test_direct_error_names_the_missing_head():
+    with pytest.raises(ValidationError, match="no direct stress head;"):
+        UPET(model="pet-omol", force_mode="direct")
+    with pytest.raises(ValidationError, match="no direct force or stress head;"):
+        UPET(model="pet-spice", force_mode="direct")
+
+
+VALUES = json.loads((Path(__file__).parent / "upet_values.json").read_text())
+
+
+@pytest.mark.parametrize("key", list(CHECKPOINTS), ids="-".join)
+def test_checkpoint_facts_match_the_loaded_capabilities(key):
+    """definitions.py's per-checkpoint facts against the capabilities of the
+    loaded checkpoints, as upet_values.py recorded them."""
+    checkpoint = CHECKPOINTS[key]
+    caps = VALUES["models"]["-".join(key)]["capabilities"]
+    outputs = set(caps["outputs"])
+    assert checkpoint.elements == {SYMBOLS[z] for z in caps["atomic_types"]}
+    assert checkpoint.direct_force_head == bool(
+        {"non_conservative_force", "non_conservative_forces"} & outputs
+    )
+    assert checkpoint.direct_stress_head == ("non_conservative_stress" in outputs)
+    assert checkpoint.reads_charge_and_spin == (
+        {"charge", "spin_multiplicity"} <= set(caps["requested_inputs"])
+    )
 
 
 def test_force_mode_is_a_setting():
@@ -91,6 +122,14 @@ def test_force_mode_is_a_setting():
     direct = UPET(force_mode="direct")
     assert direct.variant_id == UPET().variant_id
     assert direct.scientific_payload() != UPET().scientific_payload()
+
+
+def test_latest_names_the_head_of_the_repository():
+    spec = UPET(environment_profile="latest")
+    info = upet_variant_info(spec)
+    assert "/resolve/main/models/pet-mad-s-v1.6.0.ckpt" in info.checkpoint
+    assert REVISION not in info.checkpoint
+    assert REVISION in upet_variant_info(UPET()).checkpoint
 
 
 def test_every_variant_has_its_own_checkpoint_and_elements():

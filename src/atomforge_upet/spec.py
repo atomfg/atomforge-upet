@@ -70,7 +70,8 @@ class UPET(ModelSpec):
             "'direct': both come from the checkpoint's separate force and "
             "stress heads (upet's non_conservative=True), which is faster, "
             "but they are not derivatives of the energy. Not every checkpoint "
-            "has direct heads."
+            "has both heads. Not checked for local weights: upet raises when "
+            "the checkpoint lacks a head."
         ),
     )
     weights: LocalWeights | None = Field(
@@ -126,9 +127,19 @@ class UPET(ModelSpec):
                 f"upet has no checkpoint {self.model}-{self.size}-v{self.version}; "
                 f"{self.model} has {available}"
             )
-        if self.force_mode == "direct" and not CHECKPOINTS[key].direct_heads:
+        checkpoint = CHECKPOINTS[key]
+        if self.force_mode == "direct" and not checkpoint.direct_heads:
+            missing = [
+                head
+                for head, present in (
+                    ("force", checkpoint.direct_force_head),
+                    ("stress", checkpoint.direct_stress_head),
+                )
+                if not present
+            ]
             raise ValueError(
-                f"{self.model}-{self.size}-v{self.version} has no direct force "
-                "and stress heads; use force_mode='conservative'"
+                f"{self.model}-{self.size}-v{self.version} has no direct "
+                f"{' or '.join(missing)} head; force_mode='direct' needs both. "
+                "Use force_mode='conservative'"
             )
         return self

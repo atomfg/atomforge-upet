@@ -73,3 +73,15 @@
   references of all 30 checkpoints, recorded (tested profile, cpu f64) by the
   first all-variants run. The 28 non-XL ones were then checked one checkpoint
   per run (above); the two XL ones were recorded but not re-run.
+- **XL value records.** `upet_values.py` now builds its calculator by name
+  through upet and records per-atom energies and capabilities. The two XL
+  checkpoints were not re-run (`--keep`, to spare memory): their records are
+  from the first recording (pinned files, no per-atom energies), and their
+  capabilities from the screening probe's load of the same files (noted in
+  `capabilities_source`). Re-running them by name needs about 6 GB at f64.
+- **Local weights declare nothing.** `VariantInfo` for local weights reads
+  neither charge nor spin, so a local PET-OMol checkpoint runs as a neutral
+  singlet and a charged structure is rejected; `force_mode="direct"` is only
+  checked when upet loads the file (its error then names "model None vNone").
+  Declaring these would need facts read from the checkpoint before loading,
+  which atomforge has no hook for.

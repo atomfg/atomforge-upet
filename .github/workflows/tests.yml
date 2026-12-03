@@ -28,7 +28,8 @@ jobs:
     with:
       atomforge-ref: ${{ inputs.atomforge-ref || 'main' }}
       # Where the plugin keeps the pinned checkpoints between runs (the
-      # contracts' pet-mad-xs-1.6.0 and test_values.py's checkpoints of at most
-      # 60 MB, about 210 MB in all).
+      # contracts' pet-mad-xs-1.6.0 and test_values.py's default checkpoints:
+      # those of at most 60 MB, pet-mad-s-1.6.0 and pet-omol-s-1.0.0, about
+      # 435 MB in all).
       cache-paths: |
         ~/.atomforge/cache/upet

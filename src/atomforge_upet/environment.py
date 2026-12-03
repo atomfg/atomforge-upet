@@ -8,7 +8,10 @@ from atomforge_upet.spec import UPET
 # versions of the screening spike (dev/plugin-spikes/upet in the atomfg
 # workspace), except numpy, which the CPU torch index mirrors up to 2.5.4.
 # metatomic-torch 0.1.19 caps torch below 2.15. numpy is listed because
-# ModelResult holds numpy arrays.
+# ModelResult holds numpy arrays. The executor imports filelock (the
+# checkpoint cache's lock) and huggingface_hub (the latest profile's download)
+# itself, so both are listed rather than left to torch and upet; the CPU torch
+# index mirrors filelock up to 4.2.4.
 TESTED_REQUIREMENTS = (
     "upet==0.3.1",
     "metatrain==2026.4.1",
@@ -17,6 +20,8 @@ TESTED_REQUIREMENTS = (
     "torch==2.14.1",
     "numpy==2.5.4",
     "ase==3.30.0",
+    "filelock==4.2.4",
+    "huggingface-hub==2.5.0",
 )
 LATEST_REQUIREMENTS = (
     "upet>=0.3.1",
@@ -26,6 +31,8 @@ LATEST_REQUIREMENTS = (
     "torch>=2.14.1",
     "numpy>=2.5.4",
     "ase>=3.30.0",
+    "filelock>=4.2.4",
+    "huggingface-hub>=2.5.0",
 )
 
 # The screening spike ran upet on Python 3.12. The cap on latest:
