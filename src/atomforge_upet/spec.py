@@ -1,56 +1,134 @@
 from typing import Annotated, Literal
+from warnings import warn
 
-from pydantic import Field
-
-from atomforge_core.model.spec import ModelSpec, Setting
+from atomforge_core.model.spec import ModelSpec, Setting, Variant
 from atomforge_core.model.weights import LocalWeights
+from pydantic import Field, model_validator
 
-from atomforge_upet.definitions import model_kind
+from atomforge_upet.definitions import (
+    CHECKPOINTS,
+    SIZE_PREFERENCE,
+    model_kind,
+    sizes_of,
+    versions_of,
+)
+
+# The model families, sizes and versions of the checkpoints in upet's Hugging
+# Face repository at the pinned revision (definitions.CHECKPOINTS). Not every
+# combination exists; the spec rejects those that do not.
+ModelName = Literal[
+    "pet-mad",
+    "pet-omat",
+    "pet-oam",
+    "pet-omad",
+    "pet-omatpes",
+    "pet-omol",
+    "pet-mols",
+    "pet-spice",
+]
+Size = Literal["xs", "s", "m", "l", "xl"]
+Version = Literal[
+    "0.1.0", "0.1.1", "0.2.0", "1.0.0", "1.0.2", "1.1.0", "1.5.0", "1.6.0"
+]
 
 
-class TorchLJ(ModelSpec):
-    """User-facing settings of the model.
+class UPET(ModelSpec):
+    """A PET model published by upet (PET-MAD, PET-OAM, PET-OMat, ...), or a
+    local metatrain checkpoint of one.
 
-    A spec is a frozen pydantic model that is serialized and sent to the worker.
-    Keep it free of heavy imports: it is constructed on the host.
-
-    Every field has a role, given with Annotated:
-
-    - Variant: chooses the trained parameters (a checkpoint). Its type must be
-      enumerable (Literal, bool, or their unions with None), so that
-      TorchLJ.variants() can list every trained model. Lennard-Jones has no
-      trained parameters, so this spec has no variant field and one variant,
-      "default". A model with checkpoints would declare, for example:
-
-          model: Annotated[Literal["small", "large"], Variant] = "small"
-
-      Where a variant field has no effect for some values of another, bring it
-      to None in a mode="before" validator, so each trained model is one
-      variant.
-    - Setting: everything else the executor uses, even when it changes the
-      numbers (precision modes, dispersion corrections, parameters as here).
-    - kind and environment_profile are reserved and take no marker.
+    ``size`` and ``version`` may be left out: they are then resolved the way
+    upet resolves them, from the checkpoints at the pinned revision (size
+    ``s``, else ``m``, ``xs``, ``l``, ``xl``; the newest version), so that
+    ``UPET(model="pet-oam")`` is ``pet-oam-l-0.1.1``.
     """
 
-    # The profiles offered by the environment factory. "tested" must be the default.
     environment_profile: Literal["tested", "latest"] = "tested"
-    kind: Literal["torch-lj"] = model_kind
+    kind: Literal["upet"] = model_kind
 
-    epsilon: Annotated[float, Setting] = Field(
-        default=1.0, gt=0, description="Well depth in eV."
+    # The variant fields, in the order of upet's checkpoint names
+    # (<model>-<size>-v<version>.ckpt), which the variant names follow:
+    # pet-oam-xl-1.0.0 is Matbench Discovery's pet-oam-xl-1.0.0.
+    model: Annotated[ModelName | None, Variant] = Field(
+        default="pet-mad",
+        description="The model family. None with local weights.",
     )
-    sigma: Annotated[float, Setting] = Field(
-        default=1.0, gt=0, description="Zero crossing in Angstrom."
+    size: Annotated[Size | None, Variant] = Field(
+        default=None,
+        description=(
+            "The model size. Left out, upet's default for the model (s, else "
+            "m, xs, l, xl)."
+        ),
     )
-    # Parameters from a local file, for example a model fine-tuned with the
-    # provider's own package. Recognised by its type, so it takes no marker;
-    # declaring it is how the plugin says it can load local parameters. When
-    # set, the file's parameters replace epsilon and sigma. Leave it out if the
-    # model cannot load local parameters.
+    version: Annotated[Version | None, Variant] = Field(
+        default=None,
+        description="The checkpoint version. Left out, the newest one.",
+    )
+    force_mode: Annotated[Literal["conservative", "direct"], Setting] = Field(
+        default="conservative",
+        description=(
+            "'conservative': forces and stress are derivatives of the energy. "
+            "'direct': both come from the checkpoint's separate force and "
+            "stress heads (upet's non_conservative=True), which is faster, "
+            "but they are not derivatives of the energy. Not every checkpoint "
+            "has direct heads."
+        ),
+    )
     weights: LocalWeights | None = Field(
         default=None,
         description=(
-            "Parameters from a local JSON file with keys 'epsilon' and 'sigma', "
-            "replacing the spec's own."
+            "A local metatrain checkpoint (.ckpt) of a PET model, for example "
+            "a fine-tuned one. It holds the whole model and replaces the "
+            "published one."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def canonical_checkpoint(cls, data):
+        """Bring the variant fields to one canonical form: None with local
+        weights (the checkpoint holds the whole model), otherwise the size
+        and version upet would choose where they are left out."""
+        if not isinstance(data, dict):
+            return data
+        if data.get("weights") is not None:
+            given = [name for name in ("model", "size", "version") if data.get(name)]
+            if given:
+                warn(
+                    f"{', '.join(given)} ignored: the local weights hold the "
+                    "whole model."
+                )
+            return {**data, "model": None, "size": None, "version": None}
+        model = data.get("model", "pet-mad")
+        if model is None:
+            return data
+        size = data.get("size")
+        if size is None:
+            available = sizes_of(model)
+            size = next((s for s in SIZE_PREFERENCE if s in available), None)
+        version = data.get("version")
+        if version is None and size is not None:
+            versions = versions_of(model, size)
+            version = versions[-1] if versions else None
+        return {**data, "model": model, "size": size, "version": version}
+
+    @model_validator(mode="after")
+    def check_checkpoint(self):
+        if self.weights is not None:
+            return self
+        if self.model is None:
+            raise ValueError("Give a model, or local weights.")
+        key = (self.model, self.size, self.version)
+        if key not in CHECKPOINTS:
+            available = ", ".join(
+                f"{s}-{v}" for (m, s, v) in CHECKPOINTS if m == self.model
+            )
+            raise ValueError(
+                f"upet has no checkpoint {self.model}-{self.size}-v{self.version}; "
+                f"{self.model} has {available}"
+            )
+        if self.force_mode == "direct" and not CHECKPOINTS[key].direct_heads:
+            raise ValueError(
+                f"{self.model}-{self.size}-v{self.version} has no direct force "
+                "and stress heads; use force_mode='conservative'"
+            )
+        return self

@@ -1,85 +1,137 @@
+from contextlib import contextmanager
+from pathlib import Path
+
 from atomforge_core.model.executor import ModelExecutor
 from atomforge_core.model.result import ModelResult
 from atomforge_core.property import Property
 from atomforge_core.resources.resource_models import ResolvedResources
 from atomforge_core.structure import StructureData
 
+from atomforge_upet.cache import fetch_checkpoint
+from atomforge_upet.definitions import HF_REPO, checkpoint_for, checkpoint_url
 from atomforge_upet.resources import torch_device, torch_dtype
-from atomforge_upet.spec import TorchLJ
+from atomforge_upet.spec import UPET
 
 
-class TorchLJExecutor(ModelExecutor[TorchLJ]):
-    """Runs the model. Constructed once per worker and reused for many structures.
+class UPETExecutor(ModelExecutor[UPET]):
+    """Runs a PET model through upet's ASE calculator, from a checkpoint file:
+    the pinned one from the plugin's cache (tested profile), the newest one
+    upet's Hugging Face repository has under that name (latest profile), or
+    the local weights, whose hash atomforge has checked."""
 
-    This is the only module that imports the model's dependencies, and it does so
-    inside methods: the host imports this module to check the manifest, but torch
-    exists only in the worker environment.
-
-    Do expensive setup (loading weights, compiling) in __init__, not in compute().
-    """
-
-    def __init__(self, spec: TorchLJ, resolved_resources: ResolvedResources) -> None:
+    def __init__(self, spec: UPET, resolved_resources: ResolvedResources) -> None:
         super().__init__(spec, resolved_resources)
         import torch
+        from upet.ase import UPETCalculator
 
         self._torch = torch
-        self.device = torch.device(torch_device(resolved_resources))
-        self.dtype = getattr(torch, torch_dtype(resolved_resources))
-        self.epsilon, self.sigma = self._parameters(spec)
+        path = self._checkpoint(spec)
+        self._calc = UPETCalculator(
+            checkpoint_path=str(path),
+            dtype=getattr(torch, torch_dtype(resolved_resources)),
+            device=torch_device(resolved_resources),
+            non_conservative=spec.force_mode == "direct",
+            # The calculator would otherwise also evaluate the uncertainty
+            # head on every call, only to warn above this threshold; it does
+            # not change the results.
+            uncertainty_threshold=None,
+        )
+        # Loading does not change torch's default dtype (the calculator casts
+        # the model to the requested dtype instead). Read it anyway and set it
+        # around each compute, so that another session in the same worker
+        # cannot change it under this one.
+        self._default_dtype = torch.get_default_dtype()
 
     @staticmethod
-    def _parameters(spec: TorchLJ) -> tuple[float, float]:
-        """The model's parameters: from the local weights when the spec has
-        them, from the spec otherwise. atomforge has checked the weights'
-        hash before the executor is made. A real model would load its
-        checkpoint format here (for example torch.load of a state dict into
-        the architecture that the spec's variant fields select)."""
-        if spec.weights is None:
-            return spec.epsilon, spec.sigma
-        import json
+    def _checkpoint(spec: UPET) -> Path:
+        if spec.weights is not None:
+            return spec.weights.path
+        checkpoint = checkpoint_for(spec)
+        if spec.environment_profile == "tested":
+            return fetch_checkpoint(
+                checkpoint_url(checkpoint.filename),
+                checkpoint.sha256,
+                checkpoint.filename,
+            )
+        # latest: the file under the same name at the repository's head, so
+        # that a re-upload shows up here (and in the reference contract), not
+        # in the tested profile.
+        from huggingface_hub import hf_hub_download
 
-        parameters = json.loads(spec.weights.path.read_text())
-        return float(parameters["epsilon"]), float(parameters["sigma"])
+        return Path(
+            hf_hub_download(
+                HF_REPO, checkpoint.filename, subfolder="models", revision="main"
+            )
+        )
+
+    @contextmanager
+    def _model_state(self):
+        torch = self._torch
+        dtype = torch.get_default_dtype()
+        matmul = torch.get_float32_matmul_precision()
+        torch.set_default_dtype(self._default_dtype)
+        # Strict float32: no TF32 in matrix multiplication.
+        torch.set_float32_matmul_precision("highest")
+        try:
+            yield
+        finally:
+            torch.set_default_dtype(dtype)
+            torch.set_float32_matmul_precision(matmul)
 
     def compute(
         self, structure: StructureData, properties: frozenset[Property]
     ) -> ModelResult:
-        torch = self._torch
+        import numpy as np
+        from ase import Atoms
+        from ase.calculators.calculator import all_changes
 
-        if any(structure.pbc):
-            # A real model would handle periodic systems (and could then declare
-            # Property.STRESS, computed from the derivative with respect to strain).
-            raise NotImplementedError("torch-lj supports only non-periodic systems.")
+        if Property.STRESS in properties and not all(structure.pbc):
+            raise ValueError(
+                "stress needs a structure periodic in all three directions"
+            )
 
-        want_forces = Property.FORCES in properties
-        positions = torch.tensor(
-            structure.positions,
-            dtype=self.dtype,
-            device=self.device,
-            requires_grad=want_forces,
-        )
+        atoms = Atoms(**structure.to_ase_dict())
+        # Read by metatomic's calculator for the variants that request them
+        # (PET-OMol); atomforge gives those variants a neutral singlet for
+        # None and rejects a charged structure for the others.
+        if structure.charge is not None:
+            atoms.info["charge"] = structure.charge
+        if structure.spin_multiplicity is not None:
+            atoms.info["spin_multiplicity"] = structure.spin_multiplicity
+        # One call for every requested property, without ASE's result cache,
+        # which compares positions, numbers, cell and pbc but not the charge
+        # and spin in atoms.info.
+        names = [_ASE_NAMES[p] for p in properties if p in _ASE_NAMES]
+        with self._model_state():
+            self._calc.calculate(atoms, names, all_changes)
+        results = self._calc.results
 
-        energy = self._energy(positions)
-
-        forces = None
-        if want_forces:
-            import numpy as np
-
-            (gradient,) = torch.autograd.grad(energy, positions)
-            # ModelResult holds a float64 numpy array whatever dtype the model
-            # ran in. astype copies, so the result does not share memory with
-            # torch.
-            forces = (-gradient).detach().cpu().numpy().astype(np.float64)
-
+        energy = forces = stress = energies = None
+        if Property.ENERGY in properties:
+            energy = float(results["energy"])
+        if Property.ENERGIES in properties:
+            energies = np.array(results["energies"], dtype=np.float64)
+        if Property.FORCES in properties:
+            forces = np.array(results["forces"], dtype=np.float64)
+        if Property.STRESS in properties:
+            # ASE's Voigt order: xx, yy, zz, yz, xz, xy.
+            s = results["stress"]
+            stress = np.array(
+                [
+                    [s[0], s[5], s[4]],
+                    [s[5], s[1], s[3]],
+                    [s[4], s[3], s[2]],
+                ],
+                dtype=np.float64,
+            )
         return ModelResult(
-            energy=float(energy.detach().cpu()),
-            forces=forces,
+            energy=energy, forces=forces, stress=stress, energies=energies
         )
 
-    def _energy(self, positions):
-        torch = self._torch
-        n = positions.shape[0]
-        i, j = torch.triu_indices(n, n, offset=1, device=self.device)
-        r = torch.linalg.vector_norm(positions[i] - positions[j], dim=-1)
-        sr6 = (self.sigma / r) ** 6
-        return (4.0 * self.epsilon * (sr6**2 - sr6)).sum()
+
+_ASE_NAMES = {
+    Property.ENERGY: "energy",
+    Property.ENERGIES: "energies",
+    Property.FORCES: "forces",
+    Property.STRESS: "stress",
+}

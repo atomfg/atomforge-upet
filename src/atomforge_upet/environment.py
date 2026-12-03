@@ -1,34 +1,55 @@
 from atomforge_core.env.env import EnvironmentSpec
 from atomforge_core.env.factory import DependencySummary, EnvironmentFactory
 
-from atomforge_upet.spec import TorchLJ
+from atomforge_upet.spec import UPET
 
-# The worker environment. These are the model's real dependencies; the host never
-# installs them. "tested" pins what the plugin is tested against, "latest" lets
-# users opt into newer versions. numpy is listed because ModelResult holds numpy
-# arrays and torch does not require numpy. Its pin must also exist on the
-# CPU-only torch index that CI uses, which mirrors numpy with some delay.
-TESTED_REQUIREMENTS = ("torch==2.15.0", "numpy==2.5.4")
-LATEST_REQUIREMENTS = ("torch>=2.15.0", "numpy>=2.5.4")
+# upet brings metatrain, metatomic and torch; they are listed so that the
+# versions in provenance are pinned explicitly. The tested pins are the
+# versions of the screening spike (dev/plugin-spikes/upet in the atomfg
+# workspace), except numpy, which the CPU torch index mirrors up to 2.5.4.
+# metatomic-torch 0.1.19 caps torch below 2.15. numpy is listed because
+# ModelResult holds numpy arrays.
+TESTED_REQUIREMENTS = (
+    "upet==0.3.1",
+    "metatrain==2026.4.1",
+    "metatomic-torch==0.1.19",
+    "metatomic-ase==0.1.4",
+    "torch==2.14.1",
+    "numpy==2.5.4",
+    "ase==3.30.0",
+)
+LATEST_REQUIREMENTS = (
+    "upet>=0.3.1",
+    "metatrain>=2026.4.1",
+    "metatomic-torch>=0.1.19",
+    "metatomic-ase>=0.1.4",
+    "torch>=2.14.1",
+    "numpy>=2.5.4",
+    "ase>=3.30.0",
+)
+
+# The screening spike ran upet on Python 3.12. The cap on latest:
+# metatomic-torch (0.1.19) caps torch below 2.15, and torch 2.14 has no wheels
+# for CPython 3.15. Lift it when a metatomic-torch release allows a torch with
+# 3.15 wheels.
+TESTED_PYTHON = "==3.12.*"
+LATEST_PYTHON = ">=3.12,<3.15"
 
 ENVIRONMENT_PROFILES = {
     "tested": EnvironmentSpec(
-        name="torch-lj", python="==3.12.*", requirements=TESTED_REQUIREMENTS
+        name="upet", python=TESTED_PYTHON, requirements=TESTED_REQUIREMENTS
     ),
     "latest": EnvironmentSpec(
-        name="torch-lj", python=">=3.12", requirements=LATEST_REQUIREMENTS
+        name="upet", python=LATEST_PYTHON, requirements=LATEST_REQUIREMENTS
     ),
 }
 
 
-class TorchLJEnvironmentFactory(EnvironmentFactory[TorchLJ]):
-    # Every requirement and Python version that build() can return must be declared
-    # here. The contracts check this.
+class UPETEnvironmentFactory(EnvironmentFactory[UPET]):
     dependency_summary = DependencySummary(
         possible_requirements=TESTED_REQUIREMENTS + LATEST_REQUIREMENTS,
-        possible_python=("==3.12.*", ">=3.12"),
+        possible_python=(TESTED_PYTHON, LATEST_PYTHON),
     )
 
-    def build(self, spec: TorchLJ) -> EnvironmentSpec:
-        # Must be deterministic in the spec. Do not inspect the machine here.
+    def build(self, spec: UPET) -> EnvironmentSpec:
         return ENVIRONMENT_PROFILES[spec.environment_profile]
